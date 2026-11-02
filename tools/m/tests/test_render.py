@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import struct
@@ -12,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from render import build_synthdefs, load_kit, osc, render_drums, wavio  # noqa: E402
+from render.click import SOUNDS, beat_kind, click_audio, markers_doc, render_click  # noqa: E402
 from render.drums import FLAM_GAP, lane_score  # noqa: E402
 from render.kit import Voice  # noqa: E402
 from song import SongError, compile_song, parse_text  # noqa: E402
@@ -137,6 +139,70 @@ class Score(unittest.TestCase):
         a = lane_score(c.events, v, "/x", 3.0, "s")
         self.assertEqual(a, lane_score(c.events, v, "/x", 3.0, "s"))
         self.assertNotEqual(a, lane_score(c.events, v, "/x", 3.0, "other"))
+
+
+class Click(unittest.TestCase):
+    SONG = """
+        song "c"
+        tempo 120  meter 4/4
+        pattern p
+          kick x...............
+        pattern odd  meter 7/8  grid 8
+          kick x......
+        section a  2 bars p    cue "chug"
+        section b  1 bars odd  tempo 90
+        section c  2 bars p    tempo 120->60
+        arrange a b c
+    """
+
+    def test_kinds_and_counts(self):
+        c = comp(self.SONG)
+        kinds = [beat_kind(m) for m in c.markers]
+        self.assertEqual(len(kinds), 8 + 7 + 8)           # b clicks eighths
+        self.assertEqual(kinds[:5], ["section", "beat", "beat", "beat", "downbeat"])
+        self.assertEqual(kinds[8], "section")
+        self.assertEqual(kinds.count("section"), 3)
+
+    def test_click_onsets_on_marker_samples(self):
+        c = comp(self.SONG)
+        rate = 48000
+        a = click_audio(c, rate, c.length_time + 1)
+        on = np.nonzero(np.abs(a) > 1e-4)[0]
+        starts = [int(on[0])] + [int(on[i]) for i in range(1, len(on)) if on[i] - on[i - 1] > 100]
+        # sin starts at 0, so the first audible sample is 1 after the marker
+        want = [round(m.time * rate) for m in c.markers]
+        self.assertEqual(len(starts), len(want))
+        for got, w in zip(starts, want):
+            self.assertLessEqual(got - w, 2)
+            self.assertGreaterEqual(got - w, 0)
+        self.assertAlmostEqual(float(np.abs(a).max()), SOUNDS["section"][1], delta=0.05)
+
+    def test_markers_doc(self):
+        c = comp(self.SONG)
+        d = markers_doc(c, 44100, c.length_time + 2)
+        self.assertEqual([s["label"] for s in d["sections"]], ["a", "b", "c"])
+        self.assertEqual(d["sections"][0]["cue"], "chug")
+        self.assertEqual(d["sections"][1]["meter"], "7/8")
+        self.assertEqual(d["sections"][2]["tempo"], [120, 60])
+        self.assertEqual(len(d["bars"]), 5)
+        self.assertEqual(d["bars"][2], {"section": "b", "bar": 1, "time": 4.0, "sample": 176400})
+        for b in d["beats"]:
+            self.assertEqual(b["sample"], round(b["time"] * 44100))
+        self.assertEqual(d["length_samples"], round((c.length_time + 2) * 44100))
+        # ramp: later beats in c get further apart
+        c_beats = [b["time"] for b in d["beats"] if b["section"] == "c"]
+        gaps = np.diff(c_beats)
+        self.assertTrue(all(g2 > g1 for g1, g2 in zip(gaps, gaps[1:])))
+
+    def test_render_files(self):
+        c = comp(self.SONG)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        r = render_click(c, d, 48000, 3.0)
+        a, sr = wavio.read(r.click_path)
+        self.assertEqual((a.shape, sr), ((144000, 2), 48000))
+        with open(r.markers_path) as f:
+            self.assertEqual(json.load(f)["rate"], 48000)
 
 
 @unittest.skipUnless(HAVE_SC, "SuperCollider not installed")

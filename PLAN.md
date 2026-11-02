@@ -2,8 +2,8 @@
 
 Status (2026-11-02): session works (first 30-min session done; 130 xruns logged,
 all from guitarix clients at 64 frames, not audible to the user); song parser +
-compiler done (`tools/m/`); drum render done (`m render`, synth-only industrial kit).
-Next: user listens and tunes the kit; then click track + markers, then the recorder.
+compiler done (`tools/m/`); drum render, click track and markers done (`m render`, synth-only industrial kit).
+Next: the recorder (phase 3); user tunes the kit by ear meanwhile.
 
 Goal: record metal guitar from the terminal with as few distractions as possible.
 Songs are written as text (sections, tempos, meters, drum and synth patterns), the
@@ -194,7 +194,12 @@ Display while playing or recording: one status line, no full-screen interface:
     byte-identical (RandSeed + per-hit seed), example song renders in ~3 s.
   - Flam = grace hit 22 ms early at 45% velocity; velocity → amp^1.6 and darker
     tone on ghosts; per-hit `vary` gives slight pitch/tone variation.
-  - Not yet: sample playback voices, note lanes (bass), click track.
+  - Click + markers (same `m render`): `render/click.wav` (stereo float, same
+    length as the stems) clicks every beat of the counting layer's meter — so
+    eighths in 7/8 — with 3 sounds: section start 2 kHz, downbeat 1.5 kHz, beat
+    1 kHz. `render/markers.json` (version 1): sections (times, samples, meter,
+    tempo, cue), bars, beats, tempo map. Made with numpy, no SC needed.
+  - Not yet: sample playback voices, note lanes (bass), MIDI export.
 
 ## 5. Guitar tone
 

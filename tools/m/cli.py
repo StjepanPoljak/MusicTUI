@@ -88,7 +88,7 @@ def cmd_events(comp, section: str | None, lane: str | None) -> None:
 
 
 def cmd_render(comp, args) -> None:
-    from render import build_synthdefs, load_kit, render_drums
+    from render import build_synthdefs, load_kit, render_click, render_drums
 
     name = args.kit or comp.kit
     if not name:
@@ -108,6 +108,9 @@ def cmd_render(comp, args) -> None:
     for lane, why in r.skipped.items():
         print(f"  {lane:<8} skipped: {why}")
     print(f"  {'drums':<8} {'':>5}        peak {r.peak_db:6.1f} dBFS   {os.path.relpath(r.mix_path)}")
+    c = render_click(comp, out_dir, r.rate, r.length)
+    print(f"  {'click':<8} {c.beats:>5} beats  {c.bars} bars        {os.path.relpath(c.click_path)}")
+    print(f"  {'markers':<8} {'':>5}        {'':>17}  {os.path.relpath(c.markers_path)}")
     if r.peak_db > 0:
         print(f"warning: drums.wav peaks above 0 dBFS (+{r.peak_db:.1f} dB). The file is float, "
               "so nothing is clipped yet, but lower the lane gains in the kit before playback.")
@@ -124,7 +127,7 @@ def main(argv=None) -> int:
     e.add_argument("song")
     e.add_argument("--section", help="only this section (name, or label like verse#2)")
     e.add_argument("--lane", help="only this lane")
-    r = sub.add_parser("render", help="render the drums to WAV (SuperCollider NRT)")
+    r = sub.add_parser("render", help="render drums (SuperCollider NRT), click track and markers")
     r.add_argument("song")
     r.add_argument("--kit", help="kit name (kits/NAME.kit); default: the song's kit")
     r.add_argument("--lane", action="append", metavar="LANE[,LANE]", help="only these lanes")
