@@ -1,0 +1,10 @@
+# Shared patterns. Only `pattern` blocks are allowed here.
+# Meter and grid default to the song's (4/4, grid 16 unless the song says otherwise).
+
+pattern fill_a
+  snare  .... .... XXxx ggrr
+  tom1   .... x.x. .... ....
+
+# Half-bar fill: meter 2/4 makes it 8 steps long, so it covers the last 2 beats.
+pattern fill_half  meter 2/4
+  snare  ..xx XXrr

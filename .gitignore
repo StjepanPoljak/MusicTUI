@@ -1,0 +1,8 @@
+# Generated: rebuilt by `m render` from song.txt + kits/
+songs/*/render/
+kits/build/
+
+# Session runtime
+session/logs/
+
+__pycache__/

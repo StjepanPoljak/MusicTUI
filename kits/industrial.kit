@@ -1,0 +1,18 @@
+# Industrial kit: lane -> voice.
+#
+#   synths FILE.scd             SynthDefs for this kit (built into kits/build/NAME/)
+#   LANE   SYNTHDEF  [key value ...]
+#
+# Keys: gain (dB), pan (-1..1), any other key is passed to the SynthDef (e.g. freq).
+# Lanes used by a song but missing here are skipped with a warning.
+
+synths industrial.scd
+
+kick    ind_kick    gain 0
+snare   ind_snare   gain -2
+hat     ind_hat     gain -4   pan 0.25
+tom1    ind_tom     gain -4   pan -0.2   freq 150
+tom2    ind_tom     gain -4   pan 0.1    freq 115
+tom3    ind_tom     gain -3   pan 0.35   freq 82
+noise   ind_noise   gain -8   pan -0.15
+synth   ind_blip    gain -10

@@ -1,0 +1,31 @@
+song "Rust Cathedral"
+tempo 132   meter 4/4   grid 16   kit industrial
+use "../../patterns/common.txt"          # shared patterns and fills
+
+pattern verse
+  kick   x..x ..x. x..x ..x.
+  snare  .... X... .... X...
+  hat    x.x. x.x. x.x. x.x.
+
+pattern blast
+  kick   xxxx xxxx xxxx xxxx
+  snare  .x.x .x.x .x.x .x.x
+
+pattern break78  meter 7/8  grid 8
+  kick   x.xx.x.
+  snare  ...X..X
+
+pattern pulse44
+  synth  x... x... x... x...
+  bass:  E1 - - - . . E1 . G1 - - - F#1 - . .
+
+section intro      4 bars  verse    fill fill_half last
+section verse      8 bars  verse    fill fill_a every 4   cue "palm-muted chugs"
+section blast      4 bars  blast    tempo 180
+section breakdown  tempo 90  length realign
+  layer drums  break78
+  layer synth  pulse44
+  count drums
+section outro      2 bars  -        meter 4/4  tempo 132->100
+
+arrange intro verse blast verse breakdown outro

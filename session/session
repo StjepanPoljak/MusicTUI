@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# session — real JACK on the Scarlett, PipeWire switched off while it runs.
+#
+#   session up [-d DEVICE] [-r RATE] [-p PERIOD] [-n NPERIODS]
+#   session down
+#   session status
+#   session check
+#   session run CMD [ARGS...]
+#   session latency
+#
+# Defaults come from session.conf next to this script.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+LOGDIR="$HERE/logs"
+LATFILE="$HERE/latency.conf"
+STATE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/music-session"
+
+DEVICE=hw:USB
+RATE=48000
+PERIOD=64
+NPERIODS=3
+RTPRIO=70
+LOOP_OUT=1      # system:playback_N used by `session latency`
+LOOP_IN=2       # system:capture_N  used by `session latency`
+POWER_PROFILE=performance   # power-profiles-daemon profile during a session ("" = leave alone)
+[[ -f "$HERE/session.conf" ]] && source "$HERE/session.conf"
+
+# Never let a JACK client auto-spawn its own jackd.
+export JACK_NO_START_SERVER=1
+
+PW_UNITS=(pipewire.socket pipewire-pulse.socket
+          pipewire.service pipewire-pulse.service wireplumber.service)
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'session: %s\n' "$*" >&2; }
+die()  { warn "$*"; exit 1; }
+
+usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+# --- helpers -----------------------------------------------------------------
+
+card_name()  { local c=${DEVICE#hw:}; printf '%s' "${c%%,*}"; }
+
+card_index() {
+    local c; c=$(card_name)
+    if [[ $c =~ ^[0-9]+$ ]]; then printf '%s' "$c"; return; fi
+    local l; l=$(readlink "/proc/asound/$c" 2>/dev/null) || return 1
+    printf '%s' "${l#card}"
+}
+
+libjack_path() {
+    local ldc; ldc=$(command -v ldconfig || echo /usr/sbin/ldconfig)
+    "$ldc" -p | awk '/libjack\.so\.0 .*x86-64/ { print $NF; exit }'
+}
+
+libjack_ok() {
+    [[ ${LD_LIBRARY_PATH:-} != *pipewire* ]] && [[ $(libjack_path) != *pipewire* ]]
+}
+
+pid_is() {  # pid_is PID NAME
+    [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null &&
+        [[ $(cat "/proc/$1/comm" 2>/dev/null) == "$2" ]]
+}
+
+jackd_pid() {
+    local p; p=$(cat "$STATE/jackd.pid" 2>/dev/null) || return 1
+    pid_is "$p" jackd && printf '%s' "$p"
+}
+
+pw_stop()  { systemctl --user stop  "${PW_UNITS[@]}"; }
+pw_start() { systemctl --user start "${PW_UNITS[@]}"; }
+pw_state() { systemctl --user is-active pipewire.service 2>/dev/null || true; }
+
+# Power profile: switched for the session, the previous one saved in $STATE.
+pp_ok()  { [[ -n $POWER_PROFILE ]] && command -v powerprofilesctl >/dev/null; }
+pp_get() { powerprofilesctl get 2>/dev/null || true; }
+
+pp_up() {
+    pp_ok || return 0
+    local cur; cur=$(pp_get)
+    [[ -n $cur ]] || { warn "power-profiles-daemon not answering; profile unchanged"; return 0; }
+    [[ -e $STATE/power-profile ]] || echo "$cur" >"$STATE/power-profile"
+    [[ $cur == "$POWER_PROFILE" ]] && return 0
+    if powerprofilesctl set "$POWER_PROFILE" 2>/dev/null; then
+        say "power profile: $cur -> $POWER_PROFILE"
+    else
+        warn "could not set power profile $POWER_PROFILE (staying on $cur)"
+    fi
+}
+
+pp_restore() {
+    local prev; prev=$(cat "$STATE/power-profile" 2>/dev/null) || return 0
+    rm -f "$STATE/power-profile"
+    command -v powerprofilesctl >/dev/null || return 0
+    [[ $(pp_get) == "$prev" ]] && return 0
+    powerprofilesctl set "$prev" 2>/dev/null && say "power profile: back to $prev" ||
+        warn "could not restore power profile $prev"
+}
+
+wait_device_free() {
+    local idx; idx=$(card_index) || return 1
+    local i
+    for i in $(seq 30); do
+        fuser -s /dev/snd/pcmC"${idx}"D* 2>/dev/null || return 0
+        sleep 0.1
+    done
+    warn "the card is still in use:"
+    fuser -v /dev/snd/pcmC"${idx}"D* >&2 || true
+    return 1
+}
+
+kill_wait() {  # kill_wait PID NAME — TERM, wait up to 5 s, then KILL
+    local p=$1 n=$2 i
+    pid_is "$p" "$n" || return 0
+    kill -TERM "$p" 2>/dev/null || true
+    for i in $(seq 50); do pid_is "$p" "$n" || return 0; sleep 0.1; done
+    kill -KILL "$p" 2>/dev/null || true
+}
+
+stop_clients() {
+    local f p n
+    for f in "$STATE"/clients/*; do
+        [[ -e $f ]] || continue
+        p=${f##*/}; n=$(cat "$f")
+        kill_wait "$p" "$n"
+        rm -f "$f"
+    done
+}
+
+stop_watchdog() {
+    local p; p=$(cat "$STATE/watchdog.pid" 2>/dev/null) || return 0
+    kill "$p" 2>/dev/null || true
+    rm -f "$STATE/watchdog.pid"
+}
+
+latency_ms() {  # latency_ms FRAMES RATE
+    awk -v f="$1" -v r="$2" 'BEGIN { printf "%.2f", 1000 * f / r }'
+}
+
+# --- commands ----------------------------------------------------------------
+
+cmd_up() {
+    while (($#)); do
+        case $1 in
+            -d|--device)   DEVICE=$2;   shift 2 ;;
+            -r|--rate)     RATE=$2;     shift 2 ;;
+            -p|--period)   PERIOD=$2;   shift 2 ;;
+            -n|--nperiods) NPERIODS=$2; shift 2 ;;
+            *) die "up: unknown option $1" ;;
+        esac
+    done
+
+    libjack_ok || die "libjack resolves to PipeWire's version ($(libjack_path)).
+Fix once with:  sudo ubuntustudio-pwjack-config disable"
+    [[ -e /proc/asound/$(card_name) ]] || die "card $(card_name) not found (is the Scarlett plugged in?)"
+    local p
+    if p=$(jackd_pid); then die "already up (jackd pid $p)"; fi
+    if p=$(pgrep -x jackd); then die "a jackd not started by session is running (pid $p)"; fi
+
+    mkdir -p "$STATE/clients" "$LOGDIR"
+    rm -f "$STATE/died"
+    local log; log="$LOGDIR/jackd-$(date +%Y%m%d-%H%M%S).log"
+    ln -sfn "${log##*/}" "$LOGDIR/latest.log"
+
+    fail_up() {
+        warn "$1 — restoring PipeWire"
+        [[ -s $log ]] && tail -n 15 "$log" >&2
+        stop_watchdog
+        kill_wait "$(cat "$STATE/jackd.pid" 2>/dev/null || true)" jackd
+        rm -f "$STATE/jackd.pid"
+        pw_start
+        pp_restore
+        exit 1
+    }
+    trap 'fail_up "interrupted"' INT TERM
+
+    say "stopping PipeWire"
+    pw_stop || fail_up "could not stop PipeWire"
+    wait_device_free || fail_up "card busy"
+
+    pp_up
+    say "starting jackd: $DEVICE ${RATE} Hz, ${PERIOD} x ${NPERIODS}"
+    setsid jackd -R -P "$RTPRIO" -d alsa -d "$DEVICE" \
+        -r "$RATE" -p "$PERIOD" -n "$NPERIODS" >"$log" 2>&1 </dev/null &
+    local jp=$!
+    sleep 0.2
+    pid_is "$jp" jackd || jp=$(pgrep -n -x jackd) || fail_up "jackd exited at once"
+    echo "$jp" >"$STATE/jackd.pid"
+
+    jack_wait -w -t 10 >/dev/null 2>&1 || fail_up "jackd did not come up within 10 s"
+    pid_is "$jp" jackd || fail_up "jackd died during startup"
+
+    cat >"$STATE/settings" <<EOF
+DEVICE=$DEVICE
+RATE=$RATE
+PERIOD=$PERIOD
+NPERIODS=$NPERIODS
+LOG=$log
+STARTED=$(date +%s)
+EOF
+
+    # Watchdog: if jackd dies on its own, bring desktop audio back.
+    setsid bash -c '
+        while kill -0 "$1" 2>/dev/null; do sleep 2; done
+        echo "$(date "+%F %T") jackd exited unexpectedly; PipeWire restored" >>"$2"
+        touch "$3/died"
+        if prev=$(cat "$3/power-profile" 2>/dev/null); then
+            rm -f "$3/power-profile"
+            powerprofilesctl set "$prev" 2>/dev/null || true
+        fi
+        shift 3
+        systemctl --user start "$@"
+    ' _ "$jp" "$log" "$STATE" "${PW_UNITS[@]}" >/dev/null 2>&1 </dev/null &
+    echo $! >"$STATE/watchdog.pid"
+    trap - INT TERM
+
+    local out=$((PERIOD * NPERIODS)) in=$PERIOD
+    say "up: jackd pid $jp — nominal latency in $(latency_ms $in "$RATE") ms," \
+        "out $(latency_ms $out "$RATE") ms"
+    say "log: $log"
+}
+
+cmd_down() {
+    local p
+    if ! p=$(jackd_pid); then
+        stop_watchdog
+        say "not up"
+        [[ $(pw_state) == active ]] || { say "starting PipeWire"; pw_start; }
+        pp_restore
+        return 0
+    fi
+    stop_watchdog
+    stop_clients
+    say "stopping jackd (pid $p)"
+    kill_wait "$p" jackd
+    rm -f "$STATE/jackd.pid" "$STATE/settings"
+    say "starting PipeWire"
+    pw_start
+    pp_restore
+    say "down: desktop audio is back"
+}
+
+cmd_status() {
+    local p
+    if ! p=$(jackd_pid); then
+        say "down (PipeWire: $(pw_state))"
+        if [[ -e $STATE/died ]]; then
+            say "note: jackd died unexpectedly last session — see $LOGDIR/latest.log"
+        fi
+        return 0
+    fi
+    # shellcheck disable=SC1091
+    source "$STATE/settings"
+    local now; now=$(date +%s)
+    local xruns; xruns=$(grep -ci xrun "$LOG" || true)
+    local load; load=$(timeout 1.5 jack_cpu_load 2>/dev/null | tail -n 1 || true)
+    say "up: jackd pid $p, running $(( (now - STARTED) / 60 )) min"
+    say "     $DEVICE ${RATE} Hz, ${PERIOD} x ${NPERIODS}" \
+        "(in $(latency_ms "$PERIOD" "$RATE") ms, out $(latency_ms $((PERIOD * NPERIODS)) "$RATE") ms)"
+    say "     xruns: $xruns"
+    command -v powerprofilesctl >/dev/null && say "     power profile: $(pp_get)"
+    [[ -n $load ]] && say "     $load"
+    local clients; clients=$(jack_lsp 2>/dev/null | cut -d: -f1 | sort -u | grep -vx system | paste -sd' ' || true)
+    say "     clients: ${clients:-none}"
+    if [[ -f $LATFILE ]]; then
+        local f; f=$(awk -v r="$RATE" -v p="$PERIOD" -v n="$NPERIODS" \
+            '$1==r && $2==p && $3==n { print $4 }' "$LATFILE")
+        [[ -n $f ]] && say "     measured round trip: $f frames ($(latency_ms "$f" "$RATE") ms)"
+    fi
+    say "     log: $LOG"
+}
+
+cmd_check() {
+    local bad=0
+    ok()  { printf '  ok  %s\n' "$*"; }
+    bad() { printf '  !!  %s\n' "$*"; bad=1; }
+
+    if libjack_ok; then ok "libjack: $(libjack_path)"
+    else bad "libjack is PipeWire's ($(libjack_path)) — run: sudo ubuntustudio-pwjack-config disable"; fi
+
+    local r; r=$(ulimit -r)
+    if [[ $r == unlimited ]] || (( r >= RTPRIO )); then ok "rtprio limit $r (jackd uses $RTPRIO)"
+    else bad "rtprio limit $r < $RTPRIO — are you in group audio?"; fi
+
+    local m; m=$(ulimit -l)
+    if [[ $m == unlimited ]]; then ok "memlock unlimited"; else bad "memlock $m kB (want unlimited)"; fi
+
+    if [[ -e /proc/asound/$(card_name) ]]; then ok "card $(card_name) present (index $(card_index))"
+    else bad "card $(card_name) not found"; fi
+
+    if grep -qw 'preempt=full' /proc/cmdline; then ok "kernel preempt=full"
+    else bad "kernel not booted with preempt=full"; fi
+    grep -qw threadirqs /proc/cmdline && ok "threadirqs" || bad "no threadirqs on kernel cmdline"
+
+    local g; g=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)
+    local epp; epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || true)
+    printf '  --  CPU governor %s%s\n' "$g" "${epp:+, energy preference $epp}"
+    if [[ -z $POWER_PROFILE ]]; then
+        printf '  --  power profile: left alone (POWER_PROFILE empty)\n'
+    elif ! command -v powerprofilesctl >/dev/null; then
+        printf '  --  powerprofilesctl not installed; power profile left alone\n'
+    elif powerprofilesctl list 2>/dev/null | grep -q "^[* ] $POWER_PROFILE:"; then
+        ok "power profile now $(pp_get); session up switches to $POWER_PROFILE"
+    else
+        bad "power profile $POWER_PROFILE not available (see: powerprofilesctl list)"
+    fi
+
+    local t
+    for t in jackd jack_wait jack_lsp jack_connect jack_cpu_load jack_iodelay fuser setsid stdbuf; do
+        command -v "$t" >/dev/null || bad "missing tool: $t"
+    done
+    ok "PipeWire: $(pw_state); jackd: $(jackd_pid >/dev/null && echo up || echo down)"
+    return $bad
+}
+
+cmd_run() {
+    (($#)) || die "run: no command given"
+    jackd_pid >/dev/null || die "not up — run: session up"
+    mkdir -p "$STATE/clients"
+    # exec keeps this pid, so `session down` can stop the client.
+    printf '%s' "$(basename "$1" | cut -c1-15)" >"$STATE/clients/$$"
+    exec "$@"
+}
+
+cmd_latency() {
+    local p; p=$(jackd_pid) || die "not up — run: session up"
+    # shellcheck disable=SC1091
+    source "$STATE/settings"
+    cat <<EOF
+Round-trip latency measurement
+  1. Connect a cable from OUTPUT $LOOP_OUT to INPUT $LOOP_IN.
+  2. Set input $LOOP_IN to LINE (INST off), gain low, direct monitor off.
+  3. Take headphones off and turn the monitor knob down — the test tone is loud.
+EOF
+    local a; read -r -p "Ready? [y/N] " a
+    [[ $a == [yY]* ]] || { say "cancelled"; return 1; }
+
+    local tmp; tmp=$(mktemp)
+    stdbuf -o0 jack_iodelay >"$tmp" 2>&1 &
+    local ip=$!
+    local i
+    for i in $(seq 50); do
+        jack_lsp 2>/dev/null | grep -q '^jack_delay:out$' && break
+        sleep 0.1
+    done
+    jack_connect jack_delay:out "system:playback_$LOOP_OUT"
+    jack_connect "system:capture_$LOOP_IN" jack_delay:in
+    sleep 4
+    kill -INT "$ip" 2>/dev/null || true
+    wait "$ip" 2>/dev/null || true
+
+    local line; line=$(tr '\r' '\n' <"$tmp" | grep 'total roundtrip' | tail -n 1 || true)
+    rm -f "$tmp"
+    if [[ -z $line ]]; then
+        die "no measurement — check the cable, input $LOOP_IN gain, and the LINE/INST switch"
+    fi
+    local frames; frames=$(awk '{ printf "%d", $1 + 0.5 }' <<<"$line")
+
+    # One line per (rate, period, nperiods); replace an existing entry.
+    touch "$LATFILE"
+    local tmpl; tmpl=$(mktemp)
+    awk -v r="$RATE" -v p="$PERIOD" -v n="$NPERIODS" \
+        '/^#/ || !($1==r && $2==p && $3==n)' "$LATFILE" >"$tmpl"
+    printf '%s %s %s %s  # %s %s\n' "$RATE" "$PERIOD" "$NPERIODS" "$frames" \
+        "$(date '+%F %T')" "$DEVICE" >>"$tmpl"
+    grep -q '^# rate' "$tmpl" || sed -i '1i # rate period nperiods roundtrip_frames  # measured, device' "$tmpl"
+    mv "$tmpl" "$LATFILE"
+    say "round trip: $frames frames ($(latency_ms "$frames" "$RATE") ms) — saved to $LATFILE"
+}
+
+# --- main --------------------------------------------------------------------
+
+cmd=${1:-}
+(($#)) && shift
+case $cmd in
+    up)      cmd_up "$@" ;;
+    down)    cmd_down ;;
+    status)  cmd_status ;;
+    check)   cmd_check ;;
+    run)     cmd_run "$@" ;;
+    latency) cmd_latency ;;
+    -h|--help|help|"") usage ;;
+    *) warn "unknown command: $cmd"; usage >&2; exit 2 ;;
+esac
