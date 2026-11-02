@@ -134,7 +134,33 @@ def main(argv=None) -> int:
     r.add_argument("--rate", type=int, default=48000, help="sample rate (default 48000)")
     r.add_argument("--out", help="output directory (default: render/ next to the song)")
     r.add_argument("--rebuild", action="store_true", help="recompile the kit's SynthDefs")
+    def playback_args(p):
+        p.add_argument("song")
+        p.add_argument("--section", help="start at this section (name, or label like verse#2)")
+        p.add_argument("--bar", type=int, default=1, help="bar within the section (default 1)")
+        p.add_argument("--preroll", type=int, default=1, metavar="BARS",
+                       help="bars played before the start point (default 1)")
+        p.add_argument("--no-click", action="store_true", help="drums only (count-in still clicks)")
+        p.add_argument("--click-db", type=float, default=-8.0, help="click level (default -8)")
+        p.add_argument("--drums-db", type=float, default=0.0, help="drums level (default 0)")
+
+    pl = sub.add_parser("play", help="play the backing from a section (needs `session up`)")
+    playback_args(pl)
+    rc = sub.add_parser("rec", help="record a take over the backing (needs `session up`)")
+    playback_args(rc)
+    rc.add_argument("--input", choices=["pedal", "clean"], help="what's plugged into the Scarlett")
+    rc.add_argument("--in", dest="input_port", type=int, default=1, metavar="N",
+                    help="Scarlett input for the DI (default 1)")
+    rc.add_argument("--wet", help="ports to record as wet, comma-separated, or 'none' "
+                                  "(default: guitarix gx_head_fx outputs if running)")
+    rc.add_argument("--tone", help="tone name, stored with the take")
+    rc.add_argument("--note", help="free text, stored with the take")
+    tk = sub.add_parser("takes", help="list the song's takes")
+    tk.add_argument("song")
     args = ap.parse_args(argv)
+    if args.cmd == "takes":
+        from rec.commands import cmd_takes
+        return cmd_takes(args)
 
     try:
         comp = compile_song(load(args.song))
@@ -148,6 +174,9 @@ def main(argv=None) -> int:
             cmd_events(comp, args.section, args.lane)
         elif args.cmd == "render":
             cmd_render(comp, args)
+        elif args.cmd in ("play", "rec"):
+            from rec.commands import cmd_play, cmd_rec
+            return (cmd_rec if args.cmd == "rec" else cmd_play)(comp, args)
     except SongError as err:
         print(f"m: {err}", file=sys.stderr)
         return 1

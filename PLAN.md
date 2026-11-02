@@ -2,8 +2,9 @@
 
 Status (2026-11-02): session works (first 30-min session done; 130 xruns logged,
 all from guitarix clients at 64 frames, not audible to the user); song parser +
-compiler done (`tools/m/`); drum render, click track and markers done (`m render`, synth-only industrial kit).
-Next: the recorder (phase 3); user tunes the kit by ear meanwhile.
+compiler done (`tools/m/`); drum render, click track and markers done (`m render`, synth-only industrial kit);
+recorder first version done (`m rec`, `m play`, `m takes`), tested on a dummy jackd
+only. Next: user's first real take on the Scarlett.
 
 Goal: record metal guitar from the terminal with as few distractions as possible.
 Songs are written as text (sections, tempos, meters, drum and synth patterns), the
@@ -158,6 +159,28 @@ Each take is saved with JSON metadata (section, take number, tone, timestamp).
 Display while playing or recording: one status line, no full-screen interface:
 `VERSE  bar 5.3  132bpm  ● REC  in: ▮▮▮▮▯▯ -12dB`
 
+Implemented 2026-11-02 (`tools/m/rec/`):
+- `m rec song.txt [--section S] [--bar N] [--preroll BARS] [--input pedal|clean]
+  [--in N] [--wet PORTS|none] [--tone T] [--note TEXT] [--click-db] [--drums-db]
+  [--no-click]`; `m play` takes the same playback options; `m takes` lists takes.
+- Needs a current render: refuses if song.txt changed since `m render` (compares
+  a fresh markers doc with render/markers.json).
+- Preroll bars before the song start become a count-in (first section's meter/tempo).
+- Records DI from Scarlett input N (default 1) plus wet from guitarix's
+  `gx_head_fx:out_*` if running. Ring buffer → writer thread → streaming WAV
+  (header rewritten every second, so a crash keeps the take). GC is off during a take.
+- Takes: `songs/NAME/takes/NNN/{di.wav, wet.wav, take.json}`. Audio is stored raw;
+  take.json has `file_start_sample` (song sample at file sample 0, negative with a
+  count-in) and `latency_frames`. Song position of file sample i =
+  file_start_sample + i - latency_frames. Latency comes from session/latency.conf,
+  else an estimate period × (nperiods + 1) with `latency_measured: false`, so it
+  can be fixed later without re-recording.
+- Stop: q / space / Enter / Ctrl-C (take kept); stops by itself at the end.
+- Tested on jackd's dummy driver: recorded audio matches playback sample-exactly.
+  Xrun counts on the dummy driver are mostly its own timer; need a real check.
+- Not yet: punch-out/auto-stop at a section end, `m pick`, playing takes back
+  against the backing (needs the latency shift), monitoring the DI dry.
+
 ## 4. Drums and synths (SuperCollider)
 
 - Start from SuperDirt's extra SynthDefs (`superkick`, `super808`, `supersnare`,
@@ -278,3 +301,7 @@ Not yet run on this machine: `session latency`.
 
 6. Listen: `ffplay -nodisp -autoexit songs/example/render/drums.wav` (with PipeWire
    up), then tune `kits/industrial.scd` / `kits/industrial.kit` and re-render.
+7. First real take: `session/session up`, start guitarix (`session/session run guitarix`),
+   `tools/m/m render songs/example/song.txt`, then
+   `tools/m/m rec songs/example/song.txt --section verse --input clean`.
+   Check `m takes` for xruns; measure latency (`session latency`) when convenient.
