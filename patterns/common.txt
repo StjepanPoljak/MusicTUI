@@ -1,5 +1,6 @@
 # Shared patterns. Only `pattern` blocks are allowed here.
-# Meter and grid default to the song's (4/4, grid 16 unless the song says otherwise).
+# Meter defaults to the song's. Grid is 16 unless a pattern sets its own: it never
+# follows the song's grid, so these patterns sound the same in every song.
 
 pattern fill_a
   snare  .... .... XXxx ggrr

@@ -395,6 +395,23 @@ class Use(Base):
                 load(song2)
             self.assertIn("may only contain patterns", str(cm.exception))
 
+    def test_used_pattern_ignores_song_grid(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, "lib.txt", """
+                pattern fill_a
+                  s .... .... XXxx ggrr
+            """)
+            beats = {}
+            for grid in (16, 32):
+                song = self.write(d, f"song{grid}.txt", f"""
+                    tempo 120 grid {grid}
+                    use "lib.txt"
+                    section a 1 bars fill_a
+                """)
+                beats[grid] = [(e.beat, e.kind) for e in compile_song(load(song)).events]
+            self.assertEqual(beats[16], beats[32])
+            self.assertEqual(len(beats[16]), 10)   # 6 hits + 2 rolls of 2
+
 
 if __name__ == "__main__":
     unittest.main()

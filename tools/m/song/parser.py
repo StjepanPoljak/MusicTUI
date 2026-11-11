@@ -174,7 +174,7 @@ class Parser:
             if library and kw != "pattern":
                 raise loc.err(f"a used file may only contain patterns, found '{kw}'")
             if kw == "pattern":
-                self._pattern(toks, body, loc)
+                self._pattern(toks, body, loc, library)
             elif kw == "section":
                 self._section(toks, body, loc)
             else:
@@ -233,7 +233,7 @@ class Parser:
 
     # --- patterns ---
 
-    def _pattern(self, toks: list[str], body, loc: Loc) -> None:
+    def _pattern(self, toks: list[str], body, loc: Loc, library: bool = False) -> None:
         c = _Cursor(toks, loc)
         c.next()
         name = parse_name(c.next("a pattern name after 'pattern'"), "pattern", loc)
@@ -248,6 +248,10 @@ class Parser:
                 grid = parse_grid(c.next("a number after 'grid'"), loc)
             else:
                 raise loc.err(f"unexpected '{kw}' in pattern header (only 'meter' and 'grid' go here)")
+        if library and grid is None:
+            # A shared pattern means the same in every song: its steps don't follow
+            # the grid of whichever song happens to use it.
+            grid = DEFAULT_GRID
         if not body:
             raise loc.err(f"pattern '{name}' has no lanes")
         lanes: dict[str, Lane] = {}

@@ -60,7 +60,7 @@ arrange intro verse blast verse breakdown outro
 | `meter N/D` | Default meter for patterns |
 | `grid G` | Default grid: steps per whole note (8 = eighths, 16 = sixteenths, 12/24 = triplets) |
 | `kit NAME` | Which kit maps lane names to sounds (resolved at render time, not by the parser) |
-| `use "PATH"` | Include patterns from another file (path relative to this file). Only `pattern` blocks are allowed in a used file. |
+| `use "PATH"` | Include patterns from another file (path relative to this file). Only `pattern` blocks are allowed in a used file. Its patterns don't take the song's grid: without their own `grid` they are grid 16, so a shared fill sounds the same in every song. |
 | `pattern NAME [meter N/D] [grid G]` | Pattern block (below) |
 | `section NAME ...` | Section block (below) |
 | `arrange NAME NAME ...` | Play order (below) |
