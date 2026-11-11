@@ -3,8 +3,11 @@
 Status (2026-11-02): session works (first 30-min session done; 130 xruns logged,
 all from guitarix clients at 64 frames, not audible to the user); song parser +
 compiler done (`tools/m/`); drum render, click track and markers done (`m render`, synth-only industrial kit);
-recorder first version done (`m rec`, `m play`, `m takes`), tested on a dummy jackd
-only. Next: user's first real take on the Scarlett.
+recorder first version done (`m rec`, `m play`, `m takes`). 2026-11-11: first real
+take on the Scarlett (take 001, pedal, verse → end) at PERIOD=128 — one xrun (a repeated
+2.7 ms DI block, ~-40 dBFS, breakdown bar 7), vs ~3/min at 64. 128 is now the default.
+Xrun counts are per event now (JACK notifies once per late client), with positions in
+take.json `xrun_frames`. Next: measure latency, listen to take 001, drum tuning.
 
 Goal: record metal guitar from the terminal with as few distractions as possible.
 Songs are written as text (sections, tempos, meters, drum and synth patterns), the

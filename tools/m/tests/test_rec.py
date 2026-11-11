@@ -143,6 +143,22 @@ class Plan(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_JACK, "jackd / python3-jack-client not installed")
+class XrunCount(unittest.TestCase):
+    def test_one_event_per_cycle(self):
+        from rec import engine
+        e = engine.Engine.__new__(engine.Engine)   # no JACK needed for the callback
+        e.st, e.blocksize = engine._State(), 128
+        e.st.pos = 1280
+        for _ in range(3):                          # gx_head_amp, gx_head_fx, m_rec
+            e._xrun(0.0)
+        e.st.pos += 128                             # notification landing a cycle late
+        e._xrun(0.0)
+        e.st.pos = 48000
+        e._xrun(0.0)
+        self.assertEqual(e.st.xruns, 2)
+        self.assertEqual(e.st.xrun_frames, [1280, 48000])
+
+
 class DummyJack(unittest.TestCase):
     """Real JACK (dummy driver, private server name): play + record, sample-locked."""
 

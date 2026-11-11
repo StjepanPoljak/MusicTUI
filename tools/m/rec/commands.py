@@ -106,7 +106,8 @@ def cmd_rec(comp, args) -> int:
 
     try:
         eng = Engine(client, play, ports, tdir)
-        res = eng.run(_status_fn(plan.Positions(render.markers), start, rate, True, len(play)))
+        positions = plan.Positions(render.markers)
+        res = eng.run(_status_fn(positions, start, rate, True, len(play)))
     except BaseException:
         shutil.rmtree(tdir, ignore_errors=True)   # nothing recorded: don't leave an empty take
         raise
@@ -132,6 +133,7 @@ def cmd_rec(comp, args) -> int:
         "ports": {"di": ports.di, "wet": ports.wet},
         "jack": {"period": period, "nperiods": nperiods},
         "xruns": res.xruns,
+        "xrun_frames": res.xrun_frames,
         "overflows": res.overflows,
         "peak_db": round(to_db(res.peak), 1) if res.peak > 0 else None,
         "stopped_by": res.stopped_by,
@@ -147,7 +149,10 @@ def cmd_rec(comp, args) -> int:
         print(f"warning: JACK went away during the take ({eng.st.shutdown}); "
               "what was captured until then is saved")
     if res.xruns:
-        print(f"warning: {res.xruns} xrun(s) during the take — listen for clicks")
+        print(f"warning: {res.xruns} xrun(s) during the take — listen for clicks at:")
+        for f in res.xrun_frames:
+            label, bb, _ = positions.at(start.file_start + f - lat)
+            print(f"  {fmt_mmss(f, rate)} in the take ({label}" + (f" bar {bb}" if bb else "") + ")")
     if res.overflows:
         print(f"warning: the disk writer fell behind {res.overflows} time(s): the take has gaps")
     if res.peak >= 0.99:

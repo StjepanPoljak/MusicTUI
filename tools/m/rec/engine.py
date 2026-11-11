@@ -38,7 +38,8 @@ class Ports:
 @dataclass
 class Result:
     frames: int                 # recorded frames (0 for play)
-    xruns: int
+    xruns: int                  # xrun events (not per-client notifications)
+    xrun_frames: list[int]      # file position of each event (start of the late cycle)
     overflows: int
     peak: float                 # DI peak, linear
     wet_peak: float
@@ -51,6 +52,7 @@ class _State:
         self.pos = 0
         self.finished = False
         self.xruns = 0
+        self.xrun_frames: list[int] = []
         self.overflows = 0
         self.peak = 0.0         # since last status read
         self.peak_all = 0.0
@@ -110,6 +112,7 @@ class Engine:
         self.record = ports.di is not None and take_dir is not None
         self.take_dir = take_dir
         self.st = _State()
+        self.blocksize = client.blocksize
         self.nch = (1 + len(ports.wet)) if self.record else 0
         rate = client.samplerate
         ring = 1 << max(16, int(np.ceil(np.log2(RING_SECONDS * rate * max(self.nch, 1) * 4))))
@@ -167,7 +170,14 @@ class Engine:
         st.pos = p + frames
 
     def _xrun(self, delay):
-        self.st.xruns += 1
+        # JACK sends one notification per client that missed the cycle (guitarix
+        # alone is two), so notifications at the same position are one event.
+        st = self.st
+        pos = st.pos
+        if st.xrun_frames and pos - st.xrun_frames[-1] <= self.blocksize:
+            return
+        st.xrun_frames.append(pos)
+        st.xruns += 1
 
     def _shutdown(self, status, reason):
         self.st.shutdown = reason or "jackd stopped"
@@ -265,5 +275,5 @@ class Engine:
             self._stop_writer.set()
             self._writer_thread.join()
         frames = self.writers[0].frames if self.writers else 0
-        return Result(frames, self.st.xruns, self.st.overflows, self.st.peak_all,
-                      self.st.wet_peak, stopped_by)
+        return Result(frames, self.st.xruns, list(self.st.xrun_frames), self.st.overflows,
+                      self.st.peak_all, self.st.wet_peak, stopped_by)

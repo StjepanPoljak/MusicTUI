@@ -19,7 +19,7 @@ STATE="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/music-session"
 
 DEVICE=hw:USB
 RATE=48000
-PERIOD=64
+PERIOD=128
 NPERIODS=3
 RTPRIO=70
 LOOP_OUT=1      # system:playback_N used by `session latency`
@@ -254,7 +254,9 @@ cmd_status() {
     # shellcheck disable=SC1091
     source "$STATE/settings"
     local now; now=$(date +%s)
-    local xruns; xruns=$(grep -ci xrun "$LOG" || true)
+    # jackd logs one "XRun: client = X was not finished" line per late client, so
+    # one xrun is a run of consecutive xrun lines.
+    local xruns; xruns=$(awk 'tolower($0) ~ /xrun/ { if (!prev) n++; prev = 1; next } { prev = 0 } END { print n + 0 }' "$LOG")
     local load; load=$(timeout 1.5 jack_cpu_load 2>/dev/null | tail -n 1 || true)
     say "up: jackd pid $p, running $(( (now - STARTED) / 60 )) min"
     say "     $DEVICE ${RATE} Hz, ${PERIOD} x ${NPERIODS}" \
