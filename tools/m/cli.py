@@ -157,10 +157,14 @@ def main(argv=None) -> int:
     rc.add_argument("--note", help="free text, stored with the take")
     tk = sub.add_parser("takes", help="list the song's takes")
     tk.add_argument("song")
+    sub.add_parser("tui", help="interactive terminal interface")
     args = ap.parse_args(argv)
     if args.cmd == "takes":
         from rec.commands import cmd_takes
         return cmd_takes(args)
+    if args.cmd == "tui":
+        from tui import cli as tui_cli
+        return tui_cli()
 
     try:
         comp = compile_song(load(args.song))

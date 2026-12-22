@@ -145,6 +145,90 @@ def backing(render: Render, start: Start, drums_db: float, click_db: float | Non
     return np.ascontiguousarray(np.concatenate([ci, body]), np.float32)
 
 
+def mix_take(buf: np.ndarray, take_audio: np.ndarray, take_rate: int,
+             file_start: int, latency: int, play_from: int, countin: int,
+             rate: int, gain_db: float = 0.0) -> np.ndarray:
+    """Mix a take's audio into the playback buffer at the correct song position.
+
+    buf:        playback buffer (frames x 2), starting at song sample (play_from - countin)
+    take_audio: the take's DI audio (frames x channels)
+    file_start: song sample at take file sample 0 (from take.json)
+    latency:    round-trip latency in frames (from take.json)
+    play_from:  song sample where the backing body starts (after count-in)
+    countin:    frames of count-in at the start of buf
+    rate:       buffer sample rate
+    gain_db:    take level adjustment
+
+    Take file sample i was captured at song sample (file_start + i - latency).
+    In buf, song sample s lives at index (s - (play_from - countin)).
+    """
+    if take_rate != rate:
+        return buf
+    g = np.float32(db(gain_db))
+    # mono or stereo take -> stereo
+    if take_audio.shape[1] == 1:
+        take_audio = np.repeat(take_audio, 2, axis=1)
+    elif take_audio.shape[1] > 2:
+        take_audio = take_audio[:, :2]
+
+    # song sample of take file sample 0, after latency correction
+    take_song_start = file_start - latency
+    # index in buf where take sample 0 lands
+    buf_offset = take_song_start - (play_from - countin)
+
+    # clip to buffer bounds
+    src_start = max(0, -buf_offset)
+    dst_start = max(0, buf_offset)
+    n = min(len(take_audio) - src_start, len(buf) - dst_start)
+    if n <= 0:
+        return buf
+    buf[dst_start:dst_start + n] += take_audio[src_start:src_start + n] * g
+    return buf
+
+
+def build_playback_with_takes(render: Render, start: Start, song_path: str,
+                              drums_db: float, click_db: float | None,
+                              take_db: float = 0.0,
+                              only_section: str | None = None) -> np.ndarray:
+    """Build the full playback buffer: backing + active takes mixed in.
+
+    If a song take is active, it plays over everything. Otherwise each section's
+    active take is mixed in at its position. If only_section is given, only that
+    section's take is included (for section preview/loop).
+    """
+    import takes as take_mod
+
+    buf = backing(render, start, drums_db, click_db)
+    rate = render.rate
+    play_from = start.play_from
+    countin = start.countin
+
+    song_take = take_mod.active_song_take(song_path)
+    if song_take is not None and only_section is None:
+        loaded = take_mod.load_take_audio(song_take)
+        if loaded:
+            audio, tr, fs, lat = loaded
+            buf = mix_take(buf, audio, tr, fs, lat, play_from, countin, rate, take_db)
+        return buf
+
+    # per-section takes
+    markers = render.markers
+    for sec in markers["sections"]:
+        label = sec["label"]
+        name = sec["name"]
+        if only_section and label != only_section and name != only_section:
+            continue
+        t = take_mod.active_section_take(song_path, name)
+        if t is None:
+            continue
+        loaded = take_mod.load_take_audio(t)
+        if not loaded:
+            continue
+        audio, tr, fs, lat = loaded
+        buf = mix_take(buf, audio, tr, fs, lat, play_from, countin, rate, take_db)
+    return buf
+
+
 # --- positions for the status line --------------------------------------------
 
 class Positions:

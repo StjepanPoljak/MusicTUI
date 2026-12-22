@@ -1,5 +1,6 @@
 # Generated: rebuilt by `m render` from song.txt + kits/
 songs/*/render/
+songs/*/takes/
 kits/build/
 
 # Session runtime

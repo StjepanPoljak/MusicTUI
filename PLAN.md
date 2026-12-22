@@ -8,6 +8,9 @@ take on the Scarlett (take 001, pedal, verse → end) at PERIOD=128 — one xrun
 2.7 ms DI block, ~-40 dBFS, breakdown bar 7), vs ~3/min at 64. 128 is now the default.
 Xrun counts are per event now (JACK notifies once per late client), with positions in
 take.json `xrun_frames`. Next: measure latency, listen to take 001, drum tuning.
+2026-12-22: interactive TUI done (`m tui`) — menu-driven song management, section
+editing, drum pattern grid editor, structure editor, take management with song-level
+vs per-section takes.
 
 Goal: record metal guitar from the terminal with as few distractions as possible.
 Songs are written as text (sections, tempos, meters, drum and synth patterns), the
@@ -183,6 +186,48 @@ Implemented 2026-11-02 (`tools/m/rec/`):
   Xrun counts on the dummy driver are mostly its own timer; need a real check.
 - Not yet: punch-out/auto-stop at a section end, `m pick`, playing takes back
   against the backing (needs the latency shift), monitoring the DI dry.
+
+## 3b. Interactive TUI (`m tui`)
+
+Implemented 2026-12-22 (`tools/m/tui.py`, `tools/m/takes.py`). A curses-based
+menu interface that wraps the CLI commands and adds take-aware playback.
+
+```
+Main menu          Song menu           Section detail
+─────────          ─────────           ──────────────
+new song           sections            edit drums (grid editor)
+load song          structure           play section
+quit               rec (whole song)    loop section
+                   unrec               record section
+                   play                section takes
+                   takes               delete section
+                   save
+                   unload
+```
+
+### Take model
+
+Two kinds of takes, stored under `songs/NAME/takes/`:
+
+- **Song takes** (`takes/NNN/`): recorded over the whole arrangement. When one is
+  active (tracked in `takes/state.json` as `song_take`), it overrides all
+  per-section takes during playback. `unrec` deletes it.
+- **Section takes** (`takes/sections/NAME/NNN/`): recorded per section. Used when
+  no song take is active. Each section has an active take (default: latest).
+
+`plan.build_playback_with_takes()` mixes the active takes into the backing buffer,
+aligned by each take's `file_start_sample` and `latency_frames` from take.json.
+
+### Drum pattern editor
+
+A grid editor in the TUI: arrow keys move, space cycles step values
+(`. x X g f r`), `s` writes back to song.txt. Works on the counting layer's pattern
+of the selected section.
+
+### Structure editor
+
+List the arrangement, move entries up/down, delete, change repeat counts.
+Writes back to the `arrange` line in song.txt.
 
 ## 4. Drums and synths (SuperCollider)
 
