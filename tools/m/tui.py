@@ -795,8 +795,8 @@ class App:
                 message(self.stdscr, f"pattern '{pat_name}' updated — save song to keep")
                 return
             elif ch == ord("p"):
-                # preview: play from temp file built from current grid, don't touch song text
-                self._play_section_preview(inst, pat_name, lanes, grid, sd)
+                # preview: play just this pattern once, from temp file, don't touch song
+                self._play_pattern_preview(pat_name, pat, grid, lanes, sd, inst)
             elif ch in (ord("q"), 27):
                 if confirm(self.stdscr, "discard changes?"):
                     return
@@ -810,7 +810,9 @@ class App:
         pattern_done = False
         for l in lines:
             stripped = l.rstrip("\n")
-            if stripped.startswith(f"pattern {pat_name} "):
+            tokens = stripped.split()
+            if (len(tokens) >= 2 and tokens[0] == "pattern"
+                    and tokens[1] == pat_name):
                 in_pattern = True
                 out.append(l)
                 continue
@@ -904,18 +906,40 @@ class App:
             print(f"playing {inst.label} — q, space or Enter stops", file=sys.stderr)
             eng.run(lambda p, pk, st: f"{inst.label}  {p / render.rate:.1f}s")
 
-    def _play_section_preview(self, inst, pat_name: str, lanes: list[str],
-                              grid: list[list[str]], sd) -> None:
-        """Play a section using the current grid edits, without saving anything.
+    def _play_pattern_preview(self, pat_name: str, pat, grid: list[list[str]],
+                              lanes: list[str], sd, inst) -> None:
+        """Play just the pattern once (not the whole section), with current grid edits.
 
-        Builds a temp song text from the grid, writes it to a temp file in the
-        same directory (so `use` relative paths still resolve), renders to a
-        temp directory, plays, then cleans up. self.song.text is not modified.
+        Builds a minimal temp song containing only this pattern, renders it,
+        plays it once, then cleans up. self.song.text is not modified.
         """
         import shutil
         import tempfile
 
-        preview_text = self._build_pattern_text(pat_name, lanes, grid, sd, self.song.text)
+        spb = pat.steps_per_bar
+        n_bars = pat.bars
+
+        # Build a minimal song: just this pattern, played once
+        lines = []
+        lines.append(f"tempo {inst.tempo[0]:g}")
+        lines.append(f"meter {pat.meter}")
+        lines.append(f"grid {pat.grid}")
+        if sd.kit:
+            lines.append(f"kit {sd.kit}")
+        lines.append("")
+        lines.append(f"pattern {pat_name}")
+        for li, lname in enumerate(lanes):
+            row = grid[li]
+            groups = []
+            for bar in range(len(row) // spb):
+                groups.append("".join(row[bar * spb:(bar + 1) * spb]))
+            is_note = pat.lanes[lname].is_note
+            suffix = ":" if is_note else ""
+            lines.append(f"  {lname}{suffix}  {' '.join(groups)}")
+        lines.append("")
+        lines.append(f"section preview {n_bars} bars {pat_name}")
+        lines.append("arrange preview")
+        preview_text = "\n".join(lines) + "\n"
 
         song_dir = os.path.dirname(os.path.abspath(self.song.path))
         fd, temp_song = tempfile.mkstemp(suffix=".txt", prefix=".preview-", dir=song_dir)
@@ -935,8 +959,7 @@ class App:
             curses.def_prog_mode()
             curses.endwin()
             try:
-                self._play_section_audio(inst, loop=False, song_path=temp_song,
-                                         render_dir=temp_render, comp=comp)
+                self._play_full_render(temp_song, temp_render, comp)
             finally:
                 curses.reset_prog_mode()
                 curses.curs_set(0)
@@ -949,6 +972,24 @@ class App:
             except OSError:
                 pass
             shutil.rmtree(temp_render, ignore_errors=True)
+
+    def _play_full_render(self, song_path: str, render_dir: str, comp) -> None:
+        """Play an entire render buffer once, from start to finish."""
+        from rec import plan
+        from rec.engine import Engine, default_ports, open_client
+
+        render = plan.load_render(comp, song_path, render_dir=render_dir)
+        start = plan.plan_start(render.markers, None, 1, 0)
+        play = plan.backing(render, start, 0.0, None)
+
+        client = open_client("m_tui_preview")
+        if client.samplerate != render.rate:
+            client.close()
+            raise SongError(f"JACK {client.samplerate} Hz != render {render.rate} Hz")
+        ports = default_ports(client, 1, "none", record=False)
+        eng = Engine(client, play, ports, None)
+        print("playing pattern — q, space or Enter stops", file=sys.stderr)
+        eng.run(lambda p, pk, st: f"preview  {p / render.rate:.1f}s")
 
     def rec_section(self, inst) -> None:
         comp, err = self.song.try_compile()
