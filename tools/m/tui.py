@@ -692,9 +692,9 @@ class App:
         if pat is None:
             message(self.stdscr, f"pattern '{pat_name}' not found", "error")
             return
-        self.pattern_editor(pat_name, pat, sd)
+        self.pattern_editor(pat_name, pat, sd, inst)
 
-    def pattern_editor(self, pat_name: str, pat, sd) -> None:
+    def pattern_editor(self, pat_name: str, pat, sd, inst) -> None:
         """Grid editor for drum patterns. Toggle steps with space, move with arrows."""
         lanes = list(pat.lanes.keys())
         if not lanes:
@@ -773,7 +773,7 @@ class App:
                     x += 1
 
             self.stdscr.hline(h - 2, 0, curses.ACS_HLINE, w)
-            footer = "arrows move  space cycle (. x X g f r)  s save  q back"
+            footer = "arrows move  space cycle (. x X g f r)  s save  p play  q back"
             self.stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
             self.stdscr.refresh()
 
@@ -794,6 +794,11 @@ class App:
                 self._save_pattern(pat_name, lanes, grid, sd)
                 message(self.stdscr, f"pattern '{pat_name}' updated — save song to keep")
                 return
+            elif ch == ord("p"):
+                # save changes first so the user hears what they just edited
+                self._save_pattern(pat_name, lanes, grid, sd)
+                self.song.save()
+                self.play_section(inst, loop=False)
             elif ch in (ord("q"), 27):
                 if confirm(self.stdscr, "discard changes?"):
                     return
