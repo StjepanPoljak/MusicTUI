@@ -729,6 +729,8 @@ class App:
             grid.append(row)
 
         CYCLE = [".", "x", "X", "g", "f", "r"]
+        SYMBOL_KEYS = {ord("."): ".", ord("x"): "x", ord("X"): "X",
+                       ord("g"): "g", ord("f"): "f", ord("r"): "r"}
 
         while True:
             self.stdscr.erase()
@@ -773,7 +775,7 @@ class App:
                     x += 1
 
             self.stdscr.hline(h - 2, 0, curses.ACS_HLINE, w)
-            footer = "arrows move  space cycle (. x X g f r)  s save  p play  q back"
+            footer = " .xXgrf set  space cycle  n new lane  s save  p play  q back"
             self.stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
             self.stdscr.refresh()
 
@@ -786,10 +788,18 @@ class App:
                 cursor_step = max(0, cursor_step - 1)
             elif ch == curses.KEY_RIGHT:
                 cursor_step = min(total_steps - 1, cursor_step + 1)
+            elif ch in SYMBOL_KEYS:
+                grid[cursor_lane][cursor_step] = SYMBOL_KEYS[ch]
+                # advance to next step for fast entry
+                if cursor_step < total_steps - 1:
+                    cursor_step += 1
             elif ch == ord(" "):
                 cur = grid[cursor_lane][cursor_step]
                 idx = CYCLE.index(cur) if cur in CYCLE else 0
                 grid[cursor_lane][cursor_step] = CYCLE[(idx + 1) % len(CYCLE)]
+            elif ch == ord("n"):
+                self._add_lane_dialog(pat_name, pat, lanes, grid, sd, total_steps)
+                cursor_lane = min(cursor_lane, len(lanes) - 1)
             elif ch == ord("s"):
                 self._save_pattern(pat_name, lanes, grid, sd)
                 message(self.stdscr, f"pattern '{pat_name}' updated — save song to keep")
@@ -801,13 +811,70 @@ class App:
                 if confirm(self.stdscr, "discard changes?"):
                     return
 
+    def _add_lane_dialog(self, pat_name: str, pat, lanes: list[str],
+                         grid: list[list[str]], sd, total_steps: int) -> None:
+        """Show a dialog to add a new drum lane to the pattern."""
+        # Collect existing lane names from all patterns in the song
+        existing = set()
+        for p in sd.patterns.values():
+            existing.update(p.lanes.keys())
+        # Also common drum names not yet used
+        common = {"kick", "snare", "hat", "openhat", "tom1", "tom2", "tom3",
+                  "crash", "ride", "clap", "rim", "cowbell", "noise", "synth"}
+        suggestions = sorted(existing | common)
+        # Filter out lanes already in this pattern
+        suggestions = [s for s in suggestions if s not in lanes]
+
+        items = [(s, s) for s in suggestions]
+        items.append(("── type new name ──", "__new__"))
+        items.append(("── cancel ──", "__cancel__"))
+
+        m = Menu(f"add lane to '{pat_name}':", items,
+                 "Enter select  q cancel")
+        choice = m.run(self.stdscr)
+        if choice is None or choice == "__cancel__":
+            return
+
+        if choice == "__new__":
+            name = prompt(self.stdscr, "new lane name:")
+            if not name:
+                return
+            name = name.strip()
+            # Validate: letters, digits, underscore, starting with letter
+            import re
+            if not re.match(r"[A-Za-z][A-Za-z0-9_]*$", name):
+                message(self.stdscr, "invalid name (letters, digits, _; start with letter)", "error")
+                return
+        else:
+            name = choice
+
+        if name in lanes:
+            message(self.stdscr, f"lane '{name}' already exists in this pattern", "error")
+            return
+
+        # Add new lane: all rests, same length as pattern
+        lanes.append(name)
+        grid.append(["."] * total_steps)
+        message(self.stdscr, f"lane '{name}' added — edit steps, then s to save")
+
     def _build_pattern_text(self, pat_name: str, lanes: list[str],
                             grid: list[list[str]], sd, base_text: str) -> str:
-        """Apply grid changes to base_text, return the modified text."""
+        """Apply grid changes to base_text, return the modified text.
+
+        Handles both existing lanes (replace their lines) and new lanes
+        (insert new lines at the end of the pattern block).
+        """
+        original_lanes = set(sd.patterns[pat_name].lanes.keys())
+        new_lanes = [l for l in lanes if l not in original_lanes]
+        spb = sd.patterns[pat_name].steps_per_bar
+
         lines = base_text.splitlines(keepends=True)
         out = []
         in_pattern = False
         pattern_done = False
+        new_lanes_written = False
+        pattern_indent = "  "  # default indent for new lane lines
+
         for l in lines:
             stripped = l.rstrip("\n")
             tokens = stripped.split()
@@ -818,14 +885,15 @@ class App:
                 continue
             if in_pattern and not pattern_done:
                 if stripped.startswith((" ", "\t")):
-                    # this is a lane line — replace it
+                    # capture indent from first lane line for new lanes
+                    if not pattern_indent or pattern_indent == "  ":
+                        pattern_indent = l[:len(l) - len(l.lstrip())]
+                    # this is a lane line — replace it if in our grid
                     parts = stripped.split()
                     lname = parts[0].rstrip(":")
                     if lname in lanes:
                         li = lanes.index(lname)
                         row = grid[li]
-                        spb = sd.patterns[pat_name].steps_per_bar
-                        # rebuild with bar separators
                         groups = []
                         for bar in range(len(row) // spb):
                             groups.append("".join(row[bar * spb:(bar + 1) * spb]))
@@ -834,7 +902,21 @@ class App:
                         suffix = ":" if is_note else ""
                         out.append(f"{indent}{lname}{suffix}  {' '.join(groups)}\n")
                         continue
+                    else:
+                        # lane not in our grid — keep original line
+                        out.append(l)
+                        continue
                 else:
+                    # end of pattern block — insert new lanes before this line
+                    if new_lanes and not new_lanes_written:
+                        for nl in new_lanes:
+                            li = lanes.index(nl)
+                            row = grid[li]
+                            groups = []
+                            for bar in range(len(row) // spb):
+                                groups.append("".join(row[bar * spb:(bar + 1) * spb]))
+                            out.append(f"{pattern_indent}{nl}  {' '.join(groups)}\n")
+                        new_lanes_written = True
                     pattern_done = True
                     in_pattern = False
             out.append(l)
@@ -933,7 +1015,7 @@ class App:
             groups = []
             for bar in range(len(row) // spb):
                 groups.append("".join(row[bar * spb:(bar + 1) * spb]))
-            is_note = pat.lanes[lname].is_note
+            is_note = pat.lanes[lname].is_note if lname in pat.lanes else False
             suffix = ":" if is_note else ""
             lines.append(f"  {lname}{suffix}  {' '.join(groups)}")
         lines.append("")
