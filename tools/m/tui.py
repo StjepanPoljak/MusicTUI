@@ -1181,5 +1181,59 @@ def main(stdscr) -> int:
     return 0
 
 
+def _session_status() -> bool:
+    """Returns True if the audio session is already up."""
+    script = os.path.join(REPO, "session", "session")
+    try:
+        r = subprocess.run([script, "status"], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip().startswith("up")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _session_up() -> bool:
+    """Start the audio session. Returns True if we started it (and should stop it)."""
+    script = os.path.join(REPO, "session", "session")
+    print("starting audio session...", file=sys.stderr)
+    try:
+        r = subprocess.run([script, "up"], capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                print(f"  {line}", file=sys.stderr)
+            return True
+        else:
+            err = r.stderr.strip() or r.stdout.strip()
+            print(f"  session up failed: {err}", file=sys.stderr)
+            print("  continuing without audio — menu and editing still work", file=sys.stderr)
+            return False
+    except subprocess.TimeoutExpired:
+        print("  session up timed out — continuing without audio", file=sys.stderr)
+        return False
+    except OSError as e:
+        print(f"  could not run session: {e}", file=sys.stderr)
+        return False
+
+
+def _session_down() -> None:
+    """Stop the audio session if we started it."""
+    script = os.path.join(REPO, "session", "session")
+    print("stopping audio session...", file=sys.stderr)
+    try:
+        r = subprocess.run([script, "down"], capture_output=True, text=True, timeout=15)
+        for line in r.stdout.splitlines():
+            print(f"  {line}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def cli() -> int:
-    return curses.wrapper(main)
+    session_started = False
+    if not _session_status():
+        session_started = _session_up()
+    else:
+        print("audio session already up", file=sys.stderr)
+    try:
+        return curses.wrapper(main)
+    finally:
+        if session_started:
+            _session_down()
