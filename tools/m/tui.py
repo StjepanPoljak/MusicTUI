@@ -795,17 +795,16 @@ class App:
                 message(self.stdscr, f"pattern '{pat_name}' updated — save song to keep")
                 return
             elif ch == ord("p"):
-                # save changes first so the user hears what they just edited
-                self._save_pattern(pat_name, lanes, grid, sd)
-                self.song.save()
-                self.play_section(inst, loop=False)
+                # preview: play from temp file built from current grid, don't touch song text
+                self._play_section_preview(inst, pat_name, lanes, grid, sd)
             elif ch in (ord("q"), 27):
                 if confirm(self.stdscr, "discard changes?"):
                     return
 
-    def _save_pattern(self, pat_name: str, lanes: list[str], grid: list[list[str]], sd) -> None:
-        """Write the edited grid back into the song text."""
-        lines = self.song.text.splitlines(keepends=True)
+    def _build_pattern_text(self, pat_name: str, lanes: list[str],
+                            grid: list[list[str]], sd, base_text: str) -> str:
+        """Apply grid changes to base_text, return the modified text."""
+        lines = base_text.splitlines(keepends=True)
         out = []
         in_pattern = False
         pattern_done = False
@@ -837,7 +836,11 @@ class App:
                     pattern_done = True
                     in_pattern = False
             out.append(l)
-        self.song.text = "".join(out)
+        return "".join(out)
+
+    def _save_pattern(self, pat_name: str, lanes: list[str], grid: list[list[str]], sd) -> None:
+        """Write the edited grid back into the song text."""
+        self.song.text = self._build_pattern_text(pat_name, lanes, grid, sd, self.song.text)
         self.song.dirty = True
 
     def play_section(self, inst, loop: bool) -> None:
@@ -858,15 +861,20 @@ class App:
             curses.curs_set(0)
             self.stdscr.refresh()
 
-    def _play_section_audio(self, inst, loop: bool) -> None:
+    def _play_section_audio(self, inst, loop: bool,
+                            song_path: str | None = None,
+                            render_dir: str | None = None,
+                            comp=None) -> None:
         from rec import plan
         from rec.engine import Engine, default_ports, open_client
 
-        comp = self.song.compile()
-        render = plan.load_render(comp, self.song.path)
+        path = song_path or self.song.path
+        if comp is None:
+            comp = self.song.compile()
+        render = plan.load_render(comp, path, render_dir=render_dir)
         start = plan.plan_start(render.markers, inst.label, 1, 1)
         play = plan.build_playback_with_takes(
-            render, start, self.song.path, 0.0, -8.0, only_section=inst.label)
+            render, start, path, 0.0, -8.0, only_section=inst.label)
         # trim to just this section
         sec = next(s for s in render.markers["sections"] if s["label"] == inst.label)
         sec_start = sec["start_sample"] - start.file_start
@@ -895,6 +903,52 @@ class App:
             eng = Engine(client, section_audio, ports, None)
             print(f"playing {inst.label} — q, space or Enter stops", file=sys.stderr)
             eng.run(lambda p, pk, st: f"{inst.label}  {p / render.rate:.1f}s")
+
+    def _play_section_preview(self, inst, pat_name: str, lanes: list[str],
+                              grid: list[list[str]], sd) -> None:
+        """Play a section using the current grid edits, without saving anything.
+
+        Builds a temp song text from the grid, writes it to a temp file in the
+        same directory (so `use` relative paths still resolve), renders to a
+        temp directory, plays, then cleans up. self.song.text is not modified.
+        """
+        import shutil
+        import tempfile
+
+        preview_text = self._build_pattern_text(pat_name, lanes, grid, sd, self.song.text)
+
+        song_dir = os.path.dirname(os.path.abspath(self.song.path))
+        fd, temp_song = tempfile.mkstemp(suffix=".txt", prefix=".preview-", dir=song_dir)
+        temp_render = tempfile.mkdtemp(prefix=".preview-render-", dir=song_dir)
+
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(preview_text)
+
+            comp = compile_song(parse_text(preview_text, temp_song))
+
+            code, out = run_m(["render", temp_song, "--out", temp_render])
+            if code != 0:
+                message(self.stdscr, f"render failed:\n{out}", "error")
+                return
+
+            curses.def_prog_mode()
+            curses.endwin()
+            try:
+                self._play_section_audio(inst, loop=False, song_path=temp_song,
+                                         render_dir=temp_render, comp=comp)
+            finally:
+                curses.reset_prog_mode()
+                curses.curs_set(0)
+                self.stdscr.refresh()
+        except SongError as e:
+            message(self.stdscr, str(e), "error")
+        finally:
+            try:
+                os.unlink(temp_song)
+            except OSError:
+                pass
+            shutil.rmtree(temp_render, ignore_errors=True)
 
     def rec_section(self, inst) -> None:
         comp, err = self.song.try_compile()

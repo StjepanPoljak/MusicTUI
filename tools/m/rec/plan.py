@@ -36,8 +36,8 @@ class Render:
     markers_sha1: str
 
 
-def load_render(comp, song_path: str) -> Render:
-    rdir = os.path.join(os.path.dirname(os.path.abspath(song_path)), "render")
+def load_render(comp, song_path: str, render_dir: str | None = None) -> Render:
+    rdir = render_dir or os.path.join(os.path.dirname(os.path.abspath(song_path)), "render")
     mpath = os.path.join(rdir, "markers.json")
     need = [mpath, os.path.join(rdir, "drums.wav"), os.path.join(rdir, "click.wav")]
     missing = [os.path.basename(p) for p in need if not os.path.exists(p)]
