@@ -813,7 +813,13 @@ class App:
 
     def _add_lane_dialog(self, pat_name: str, pat, lanes: list[str],
                          grid: list[list[str]], sd, total_steps: int) -> None:
-        """Show a dialog to add a new drum lane to the pattern."""
+        """Show a dialog to add a new drum lane to the pattern.
+
+        Navigate with arrows, Enter selects, n prompts for a custom name,
+        q/Esc cancels.
+        """
+        import re
+
         # Collect existing lane names from all patterns in the song
         existing = set()
         for p in sd.patterns.values():
@@ -825,37 +831,73 @@ class App:
         # Filter out lanes already in this pattern
         suggestions = [s for s in suggestions if s not in lanes]
 
-        items = [(s, s) for s in suggestions]
-        items.append(("── type new name ──", "__new__"))
-        items.append(("── cancel ──", "__cancel__"))
-
-        m = Menu(f"add lane to '{pat_name}':", items,
-                 "Enter select  q cancel")
-        choice = m.run(self.stdscr)
-        if choice is None or choice == "__cancel__":
-            return
-
-        if choice == "__new__":
+        def _prompt_new_name() -> str | None:
             name = prompt(self.stdscr, "new lane name:")
             if not name:
-                return
+                return None
             name = name.strip()
-            # Validate: letters, digits, underscore, starting with letter
-            import re
             if not re.match(r"[A-Za-z][A-Za-z0-9_]*$", name):
                 message(self.stdscr, "invalid name (letters, digits, _; start with letter)", "error")
-                return
-        else:
-            name = choice
+                return None
+            return name
 
-        if name in lanes:
-            message(self.stdscr, f"lane '{name}' already exists in this pattern", "error")
+        def _add(name: str) -> None:
+            if name in lanes:
+                message(self.stdscr, f"lane '{name}' already exists in this pattern", "error")
+                return
+            lanes.append(name)
+            grid.append(["."] * total_steps)
+            message(self.stdscr, f"lane '{name}' added — edit steps, then s to save")
+
+        if not suggestions:
+            name = _prompt_new_name()
+            if name:
+                _add(name)
             return
 
-        # Add new lane: all rests, same length as pattern
-        lanes.append(name)
-        grid.append(["."] * total_steps)
-        message(self.stdscr, f"lane '{name}' added — edit steps, then s to save")
+        pos = 0
+        scroll = 0
+        while True:
+            self.stdscr.erase()
+            h, w = self.stdscr.getmaxyx()
+            title = f"add lane to '{pat_name}':"
+            self.stdscr.addnstr(0, 0, title, w - 1, curses.A_BOLD)
+            self.stdscr.hline(1, 0, curses.ACS_HLINE, w)
+
+            list_h = h - 4
+            if pos < scroll:
+                scroll = pos
+            if pos >= scroll + list_h:
+                scroll = pos - list_h + 1
+
+            for i in range(scroll, min(len(suggestions), scroll + list_h)):
+                y = i - scroll + 2
+                label = suggestions[i]
+                if i == pos:
+                    self.stdscr.addnstr(y, 0, "> " + label, w - 1, curses.A_REVERSE)
+                else:
+                    self.stdscr.addnstr(y, 0, "  " + label, w - 1)
+
+            self.stdscr.hline(h - 2, 0, curses.ACS_HLINE, w)
+            footer = "Enter select  n new name  q cancel"
+            self.stdscr.addnstr(h - 1, 0, footer, w - 1, curses.A_DIM)
+            self.stdscr.refresh()
+
+            ch = self.stdscr.getch()
+            if ch in (curses.KEY_UP, ord("k")):
+                pos = max(0, pos - 1)
+            elif ch in (curses.KEY_DOWN, ord("j")):
+                pos = min(len(suggestions) - 1, pos + 1)
+            elif ch in (curses.KEY_ENTER, ord("\n"), ord("\r")):
+                _add(suggestions[pos])
+                return
+            elif ch == ord("n"):
+                name = _prompt_new_name()
+                if name:
+                    _add(name)
+                    return
+            elif ch in (ord("q"), 27):
+                return
 
     def _build_pattern_text(self, pat_name: str, lanes: list[str],
                             grid: list[list[str]], sd, base_text: str) -> str:
